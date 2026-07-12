@@ -1,55 +1,87 @@
 const express = require('express');
+const crypto = require('crypto');
 const app = express();
 app.use(express.json());
 
 const users = {};
-const COOLDOWN_HOURS = 48;
+
+function hashPassword(password) {
+  return crypto.createHash('sha256').update(password).digest('hex');
+}
 
 app.get('/', (req, res) => {
   res.send('Gambling Blocker Server is running');
 });
 
-app.post('/api/block/status', (req, res) => {
-  const { deviceId } = req.body;
-  if (!deviceId) return res.status(400).json({ error: 'deviceId required' });
+app.post('/api/register', (req, res) => {
+  const { email, password } = req.body;
+  if (!email || !password) return res.status(400).json({ error: 'email and password required' });
+  if (users[email]) return res.status(400).json({ error: 'user already exists' });
 
-  const user = users[deviceId];
-  if (!user || !user.unlockAt) {
-    return res.json({ locked: true, canDisable: false, unlockAt: null });
+  users[email] = {
+    passwordHash: hashPassword(password),
+    unlockAt: null,
+  };
+  res.json({ success: true });
+});
+
+app.post('/api/login', (req, res) => {
+  const { email, password } = req.body;
+  const user = users[email];
+  if (!user || user.passwordHash !== hashPassword(password)) {
+    return res.status(401).json({ error: 'invalid email or password' });
+  }
+  res.json({ success: true });
+});
+
+app.post('/api/block/status', (req, res) => {
+  const { email, password } = req.body;
+  const user = users[email];
+  if (!user || user.passwordHash !== hashPassword(password)) {
+    return res.status(401).json({ error: 'invalid email or password' });
+  }
+
+  if (!user.unlockAt) {
+    return res.json({ active: false, canDisable: true, unlockAt: null });
   }
 
   const now = Date.now();
-  if (now >= user.unlockAt) {
-    return res.json({ locked: true, canDisable: true, unlockAt: user.unlockAt });
-  }
-
-  return res.json({ locked: true, canDisable: false, unlockAt: user.unlockAt });
+  res.json({
+    active: true,
+    canDisable: now >= user.unlockAt,
+    unlockAt: user.unlockAt,
+  });
 });
 
-app.post('/api/block/request-disable', (req, res) => {
-  const { deviceId } = req.body;
-  if (!deviceId) return res.status(400).json({ error: 'deviceId required' });
+app.post('/api/block/enable', (req, res) => {
+  const { email, password, days } = req.body;
+  const user = users[email];
+  if (!user || user.passwordHash !== hashPassword(password)) {
+    return res.status(401).json({ error: 'invalid email or password' });
+  }
+  if (!days || days <= 0) return res.status(400).json({ error: 'days required' });
 
-  if (!users[deviceId]) users[deviceId] = {};
-
-  if (!users[deviceId].unlockAt) {
-    users[deviceId].unlockAt = Date.now() + COOLDOWN_HOURS * 60 * 60 * 1000;
+  if (user.unlockAt && Date.now() < user.unlockAt) {
+    return res.status(400).json({ error: 'block already active' });
   }
 
-  res.json({ unlockAt: users[deviceId].unlockAt });
+  user.unlockAt = Date.now() + days * 24 * 60 * 60 * 1000;
+  res.json({ success: true, unlockAt: user.unlockAt });
 });
 
-app.post('/api/block/confirm-disable', (req, res) => {
-  const { deviceId } = req.body;
-  if (!deviceId) return res.status(400).json({ error: 'deviceId required' });
-
-  const user = users[deviceId];
-  if (user && user.unlockAt && Date.now() >= user.unlockAt) {
-    delete users[deviceId];
-    return res.json({ success: true });
+app.post('/api/block/disable', (req, res) => {
+  const { email, password } = req.body;
+  const user = users[email];
+  if (!user || user.passwordHash !== hashPassword(password)) {
+    return res.status(401).json({ error: 'invalid email or password' });
   }
 
-  res.status(403).json({ success: false, error: 'Cooldown not finished' });
+  if (user.unlockAt && Date.now() < user.unlockAt) {
+    return res.status(403).json({ error: 'cooldown not finished', unlockAt: user.unlockAt });
+  }
+
+  user.unlockAt = null;
+  res.json({ success: true });
 });
 
 const PORT = process.env.PORT || 8080;
